@@ -1,0 +1,177 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CIVIS - Incident reports</title>
+<style>
+:root{--bg:#f4f6f8;--card:#fff;--ink:#16202a;--mut:#5f6b76;--line:#dde3e8;--acc:#0b5ed7;--hi:#c62828;--md:#e08a00;--lo:#2e7d32}
+@media(prefers-color-scheme:dark){:root{--bg:#10151a;--card:#1a2129;--ink:#e8edf1;--mut:#9aa7b2;--line:#2c3640;--acc:#6ea8ff}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--card);border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:18px;margin:0}header .sp{flex:1}
+nav{display:flex;gap:4px;flex-wrap:wrap;padding:8px 16px}nav button{border:1px solid var(--line);background:var(--card);color:var(--ink);padding:7px 12px;border-radius:8px;cursor:pointer}
+nav button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+main{padding:8px 16px 40px;max-width:1200px;margin:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin:10px 0}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:12px;color:var(--mut);text-transform:uppercase}
+tr.click{cursor:pointer}tr.click:hover{background:rgba(120,120,120,.08)}.scroll{overflow-x:auto}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;font-weight:600;color:#fff}.HIGH{background:var(--hi)}.MEDIUM{background:var(--md)}.LOW{background:var(--lo)}
+.st{font-size:12px;border:1px solid var(--line);border-radius:6px;padding:1px 6px}
+input,select,textarea,button.b{font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+button.b{background:var(--acc);color:#fff;border-color:var(--acc);cursor:pointer}button.b.sec{background:var(--card);color:var(--ink);border-color:var(--line)}button.b.dng{background:var(--hi);border-color:var(--hi)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}.row>label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:2px}
+.msg{padding:8px 12px;border-radius:8px;margin:8px 0}.msg.err{background:#fde8e8;color:#8a1c1c}.msg.ok{background:#e4f5e6;color:#1d5a24}
+.login{max-width:380px;margin:12vh auto}.login input{width:100%;margin:6px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px}.big{font-size:28px;font-weight:700}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:20px;z-index:5}.modal>.card{max-width:720px;width:100%}
+.mut{color:var(--mut)}.hist li{margin:4px 0}small{color:var(--mut)}
+</style></head><body><div id="app"></div><script src="config.js"></script><script>
+"use strict";
+const API = (window.CIVIS_API || "").replace(/\/$/, "");
+let TOKEN = ""; try { TOKEN = sessionStorage.getItem("civis_t") || ""; } catch {}
+let ME = null, TAB = "reports", TIMER = null;
+const $app = document.getElementById("app");
+// ---- tiny safe DOM builder: text is always set with textContent, never as HTML
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) { if (k === "class") e.className = v; else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (v !== false && v != null) e.setAttribute(k, v === true ? "" : v); }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return e;
+}
+const fmt = (s) => s ? new Date(s).toLocaleString("en-GB", { timeZone: "Africa/Kigali", dateStyle: "short", timeStyle: "short" }) : "-";
+async function api(op, body) {
+  let r; try { r = await fetch(API + "/api/" + op, { method: "POST", headers: { "content-type": "application/json", authorization: TOKEN ? "Bearer " + TOKEN : "" }, body: JSON.stringify(body || {}) }); }
+  catch { throw new Error("Cannot reach the server. Check your internet."); }
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && j.expired) { signOutLocal(); throw new Error("Please sign in again."); }
+  if (!j.ok) { const e = new Error(j.error || "Error"); e.mustChange = j.must_change; throw e; }
+  return j.data;
+}
+function signOutLocal() { TOKEN = ""; ME = null; TAB = "reports"; try { sessionStorage.removeItem("civis_t"); } catch {} clearInterval(TIMER); render(); }
+function flash(box, text, ok) { box.replaceChildren(h("div", { class: "msg " + (ok ? "ok" : "err") }, text)); }
+const field = (label, input) => h("label", {}, label, input);
+
+// ---------- screens
+function render() { clearInterval(TIMER); $app.replaceChildren(); if (!TOKEN) return loginScreen(); if (!ME) return api("me").then((m) => { ME = m; render(); }).catch(() => { signOutLocal(); }); if (ME.must_change) return changePwScreen(true); shell(); }
+function loginScreen() {
+  const box = h("div"), u = h("input", { placeholder: "Username or institution ID", autocomplete: "username" }), p = h("input", { type: "password", placeholder: "Password", autocomplete: "current-password" });
+  const go = async () => { try { const d = await api("login", { username: u.value, password: p.value }); TOKEN = d.token; try { sessionStorage.setItem("civis_t", TOKEN); } catch {} ME = null; render(); } catch (e) { flash(box, e.message); } };
+  p.addEventListener("keydown", (e) => e.key === "Enter" && go());
+  const setup = h("a", { href: "#", onclick: (e) => { e.preventDefault(); setupScreen(); } }, "First time? Create the administrator");
+  $app.append(h("div", { class: "login card" }, h("h1", {}, "CIVIS"), h("p", { class: "mut" }, "National incident reporting - institutions sign-in"), u, p, h("button", { class: "b", style: "width:100%", onclick: go }, "Sign in"), box, h("p", {}, setup)));
+}
+function setupScreen() {
+  const box = h("div"), s = h("input", { type: "password", placeholder: "Setup secret (CIVIS_SETUP_SECRET)" }), u = h("input", { placeholder: "Administrator username" }), p = h("input", { type: "password", placeholder: "Password (10+ characters)" });
+  const go = async () => { try { await api("setup", { secret: s.value, username: u.value, password: p.value }); flash(box, "Administrator created. You can sign in now.", true); setTimeout(() => { $app.replaceChildren(); loginScreen(); }, 1200); } catch (e) { flash(box, e.message); } };
+  $app.replaceChildren(h("div", { class: "login card" }, h("h1", {}, "Create the administrator"), h("p", { class: "mut" }, "This works only once, while the system has no users."), s, u, p, h("button", { class: "b", style: "width:100%", onclick: go }, "Create"), box, h("p", {}, h("a", { href: "#", onclick: (e) => { e.preventDefault(); $app.replaceChildren(); loginScreen(); } }, "Back"))));
+}
+function changePwScreen(forced) {
+  const box = h("div"), o = h("input", { type: "password", placeholder: "Current password" }), n = h("input", { type: "password", placeholder: "New password (10+ characters)" });
+  const go = async () => { try { await api("password", { old_password: o.value, new_password: n.value }); signOutLocal(); alert("Password changed. Please sign in with the new password."); } catch (e) { flash(box, e.message); } };
+  $app.replaceChildren(h("div", { class: "login card" }, h("h1", {}, forced ? "Choose your own password" : "Change password"), forced && h("p", { class: "mut" }, "Your password was set by the administrator. Choose a new one to continue."), o, n, h("button", { class: "b", style: "width:100%", onclick: go }, "Change"), box, h("p", {}, h("a", { href: "#", onclick: (e) => { e.preventDefault(); forced ? signOutLocal() : render(); } }, forced ? "Sign out" : "Cancel"))));
+}
+function shell() {
+  const admin = ME.role === "super_admin";
+  const tabs = [["reports", "Reports"], ["stats", "Statistics"], ...(admin ? [["inst", "Institutions"], ["rules", "Routing"], ["types", "Incident types"], ["sms", "SMS"], ["settings", "Settings"]] : []), ["me", "My account"]];
+  if (!tabs.some(([k]) => k === TAB)) TAB = "reports";
+  const main = h("main");
+  $app.append(h("header", {}, h("h1", {}, "CIVIS"), h("span", { class: "mut" }, (ME.institution ? ME.institution.name : "") + " - " + ME.username), h("span", { class: "sp" }), h("span", { class: "mut" }, "Open reports: " + ME.counts.open), h("button", { class: "b sec", onclick: async () => { try { await api("logout"); } catch {} signOutLocal(); } }, "Sign out")),
+    h("nav", {}, tabs.map(([k, l]) => h("button", { class: TAB === k ? "on" : "", onclick: () => { TAB = k; render(); } }, l))), main);
+  ({ reports: reportsTab, stats: statsTab, inst: instTab, rules: rulesTab, types: typesTab, sms: smsTab, settings: settingsTab, me: meTab })[TAB](main);
+}
+async function guard(box, fn) { try { await fn(); } catch (e) { if (e.mustChange) { render(); return; } flash(box, e.message); } }
+
+// ---------- reports
+function reportsTab(main) {
+  const box = h("div"), list = h("div"); const f = { status: "", type: "", level: "" };
+  const sel = (key, label, opts) => field(label, h("select", { onchange: (e) => { f[key] = e.target.value; load(); } }, h("option", { value: "" }, "All"), opts.map(([v, t]) => h("option", { value: v }, t))));
+  const bar = h("div", { class: "row" }, sel("level", "Urgency", [["HIGH", "High"], ["MEDIUM", "Medium"], ["LOW", "Low"]]), sel("status", "Status", ["ASSIGNED", "ACKNOWLEDGED", "IN_PROGRESS", "RESOLVED"].map((x) => [x, x.replace("_", " ")])), h("span", { id: "ts" }),
+    h("button", { class: "b sec", onclick: load }, "Refresh"), h("button", { class: "b sec", onclick: csv }, "Download CSV"));
+  api("types").then((t) => bar.insertBefore(sel("type", "Type", t.map((x) => [x.code, x.label_en])), bar.children[2])).catch(() => {});
+  async function csv() { guard(box, async () => { const r = await fetch(API + "/api/reportsCsv", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + TOKEN }, body: JSON.stringify(f) }); if (!r.ok) throw new Error("Could not export"); const a = h("a", { href: URL.createObjectURL(await r.blob()), download: "incidents.csv" }); document.body.append(a); a.click(); a.remove(); }); }
+  async function load() { guard(box, async () => { const rows = await api("reports", f); box.replaceChildren();
+    list.replaceChildren(h("div", { class: "card scroll" }, rows.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Ref", "Type", "Urgency", "Status", "Where", "Citizens", "Institution", "Reported"].map((x) => h("th", {}, x)))),
+      h("tbody", {}, rows.map((r) => h("tr", { class: "click", onclick: () => openReport(r, load) }, h("td", {}, r.ref), h("td", {}, r.type), h("td", {}, h("span", { class: "tag " + r.urgency_level }, r.urgency_level + " " + r.urgency_score), r.escalated && h("small", {}, " escalated")), h("td", {}, h("span", { class: "st" }, r.status.replace("_", " "))), h("td", {}, r.district + " / " + r.sector), h("td", {}, String(r.citizens)), h("td", {}, (r.institution || "-") + (r.my_role && r.my_role !== "primary" ? " (" + r.my_role + ")" : "")), h("td", {}, fmt(r.created_at)))))) : h("p", { class: "mut" }, "No reports.")));
+    api("me").then((m) => { ME = m; }).catch(() => {}); }); }
+  main.append(bar, box, list); load(); TIMER = setInterval(load, 60000);
+}
+async function openReport(r, reload) {
+  const box = h("div"), body = h("div"), modal = h("div", { class: "modal" }, h("div", { class: "card" }, body)); document.body.append(modal);
+  const close = () => { modal.remove(); reload && reload(); };
+  try {
+    const d = await api("reportGet", { id: r.id }); const admin = ME.role === "super_admin";
+    const note = h("input", { placeholder: "Note (optional)", style: "flex:1" }), st = h("select", {}, ["ACKNOWLEDGED", "IN_PROGRESS", "RESOLVED"].map((x) => h("option", { value: x }, x.replace("_", " "))));
+    const setBtn = h("button", { class: "b", onclick: () => guard(box, async () => { await api("setStatus", { id: r.id, status: st.value, note: note.value }); flash(box, "Status updated. The citizen is informed by SMS.", true); setTimeout(close, 700); }) }, "Update status");
+    const insts = await api("institutions"), who = h("select", {}, insts.map((i) => h("option", { value: i.id }, i.name))), why = h("input", { placeholder: "Reason (required)", style: "flex:1" });
+    const rr = h("button", { class: "b sec", onclick: () => guard(box, async () => { if (!confirm("Hand this report to " + who.selectedOptions[0].text + "?")) return; await api("reroute", { id: r.id, institution_id: Number(who.value), reason: why.value }); flash(box, "Report re-routed.", true); setTimeout(close, 700); }) }, "Re-route");
+    body.replaceChildren(h("div", { class: "row" }, h("h2", { style: "margin:0;flex:1" }, d.ref + " - " + d.type), h("button", { class: "b sec", onclick: close }, "Close")),
+      h("p", {}, h("span", { class: "tag " + r.urgency_level }, r.urgency_level + " " + r.urgency_score), " ", h("span", { class: "st" }, d.status.replace("_", " "))),
+      h("p", {}, `Severity: ${d.severity} - Injuries: ${d.injuries} - ${r.district} / ${r.sector}` + (d.cell ? " / " + d.cell : "") + (d.landmark ? " - near " + d.landmark : "")),
+      h("p", { class: "mut" }, `Reporter: ${d.reporter} - Citizens who reported this: ${r.citizens} - Community: ${d.community.confirm} confirm, ${d.community.dispute} dispute (a signal only)`),
+      h("p", {}, "Handled by: " + d.assigned.map((a) => a.name + " (" + a.role + ")").join(", ")),
+      h("div", { class: "row" }, st, note, setBtn), h("div", { class: "row" }, who, why, rr), box,
+      h("h3", {}, "History"), h("ul", { class: "hist" }, d.history.map((x) => h("li", {}, h("small", {}, fmt(x.at) + " - " + x.actor + ": "), x.note))));
+  } catch (e) { body.replaceChildren(h("p", {}, e.message), h("button", { class: "b", onclick: close }, "Close")); }
+}
+
+// ---------- statistics
+function statsTab(main) {
+  const box = h("div"); main.append(box);
+  guard(box, async () => { const s = await api("stats"); const total = s.by_status.reduce((a, x) => a + x.n, 0), n = (k) => (s.by_status.find((x) => x.k === k) || {}).n || 0;
+    const tbl = (head, rows) => h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, head.map((x) => h("th", {}, x)))), h("tbody", {}, rows.map((r) => h("tr", {}, r.map((c) => h("td", {}, String(c ?? "-"))))))));
+    box.replaceChildren(h("div", { class: "grid" }, [["Total", total], ["Assigned", n("ASSIGNED")], ["In progress", n("IN_PROGRESS") + n("ACKNOWLEDGED")], ["Resolved", n("RESOLVED")]].map(([l, v]) => h("div", { class: "card" }, h("div", { class: "mut" }, l), h("div", { class: "big" }, String(v))))),
+      h("div", { class: "card" }, h("h3", {}, "Institution performance"), tbl(["Institution", "Reports", "Resolved", "Avg hours to resolve", "Escalated"], s.performance.map((p) => [p.institution, p.total, p.resolved, p.avg_hours, p.escalated]))),
+      h("div", { class: "grid" }, h("div", { class: "card" }, h("h3", {}, "By type"), tbl(["Type", "Reports"], s.by_type.map((x) => [x.k, x.n]))), h("div", { class: "card" }, h("h3", {}, "Hot sectors"), tbl(["Sector", "District", "Reports"], s.hot_sectors.map((x) => [x.sector, x.district, x.n])))),
+      h("div", { class: "card" }, h("h3", {}, "Community verification"), h("p", {}, `${s.verification.confirm} confirmations and ${s.verification.dispute} disputes on ${s.verification.reports_with_answers} reports. These are citizen signals only, never an official confirmation.`))); });
+}
+
+// ---------- institutions (admin)
+function instTab(main) {
+  const box = h("div"), list = h("div"); const TYPES = ["national", "province", "city", "district", "sector"];
+  const nm = h("input", { placeholder: "Institution name" }), ty = h("select", {}, TYPES.map((x) => h("option", {}, x))), ph = h("input", { placeholder: "Phone 07xxxxxxxx" }), em = h("input", { placeholder: "Email" }), un = h("input", { placeholder: "Login username" }), pw = h("input", { placeholder: "Temporary password (10+)", type: "text" });
+  const par = h("select", {}, h("option", { value: "" }, "No parent (escalates to CIVIS admin)"));
+  const add = h("button", { class: "b", onclick: () => guard(box, async () => { await api("newInstitution", { name: nm.value, type: ty.value, phone: ph.value, email: em.value, username: un.value, password: pw.value, parent_id: par.value ? Number(par.value) : undefined }); flash(box, "Institution created. Give them the username and the temporary password; they must change it at first sign-in.", true); [nm, ph, em, un, pw].forEach((x) => (x.value = "")); load(); }) }, "Create");
+  async function load() { guard(box, async () => { const rows = await api("adminInstitutions"); par.replaceChildren(h("option", { value: "" }, "No parent (escalates to CIVIS admin)"), rows.filter((i) => i.active).map((i) => h("option", { value: i.id }, i.name)));
+    list.replaceChildren(...rows.map((i) => h("div", { class: "card" }, h("div", { class: "row" }, h("b", { style: "flex:1" }, `${i.name}  [${i.code}]`), h("span", { class: "mut" }, `${i.type} - open: ${i.open} - parent: ${i.parent || "-"}`), !i.active && h("span", { class: "st" }, "switched off")),
+      h("div", { class: "mut" }, `Phone: ${i.phone || "not set"} - Email: ${i.email || "not set"} - Last sign-in: ${i.never_signed_in ? "never" : fmt(i.last_login)}`),
+      h("div", { class: "row" }, h("button", { class: "b sec", onclick: () => editInst(i, rows, load) }, "Edit"), h("button", { class: "b sec", onclick: () => addUser(i, load) }, "Add login")),
+      i.users.map((u) => h("div", { class: "row" }, h("span", {}, "Login: " + u.username + (u.disabled ? " (off)" : "") + (u.must_change ? " (must change password)" : "")),
+        h("button", { class: "b sec", onclick: () => guard(box, async () => { const v = prompt("New username", u.username); if (v) { await api("renameUser", { id: u.id, username: v }); load(); } }) }, "Rename"),
+        h("button", { class: "b sec", onclick: () => guard(box, async () => { const v = prompt("New temporary password (10+ characters). They are signed out and must change it."); if (v) { await api("resetPassword", { id: u.id, password: v }); flash(box, "Password reset.", true); } }) }, "Reset password"),
+        h("button", { class: "b sec", onclick: () => guard(box, async () => { await api("setUserDisabled", { id: u.id, disabled: !u.disabled }); load(); }) }, u.disabled ? "Switch on" : "Switch off"))))));
+  }); }
+  main.append(h("div", { class: "card" }, h("h3", {}, "New institution"), h("div", { class: "row" }, nm, ty, par), h("div", { class: "row" }, ph, em, un, pw, add)), box, list); load();
+}
+function editInst(i, all, done) {
+  const box = h("div"), nm = h("input", { value: i.name }), ph = h("input", { value: i.phone || "" }), em = h("input", { value: i.email || "" }), cd = h("input", { value: i.code }), ac = h("input", { type: "checkbox" });
+  ac.checked = i.active; const par = h("select", {}, h("option", { value: "" }, "No parent"), all.filter((x) => x.id !== i.id && x.active).map((x) => h("option", { value: x.id }, x.name))); par.value = i.parent_id || "";
+  const modal = h("div", { class: "modal" }, h("div", { class: "card" }, h("h3", {}, "Edit " + i.name), h("div", { class: "row" }, field("Name", nm), field("ID", cd)), h("div", { class: "row" }, field("Phone", ph), field("Email", em), field("Parent", par)), h("label", {}, ac, " Active"), box,
+    h("div", { class: "row" }, h("button", { class: "b", onclick: () => guard(box, async () => { await api("editInstitution", { id: i.id, name: nm.value, type: i.type, phone: ph.value, email: em.value, parent_id: par.value ? Number(par.value) : null, code: cd.value, active: ac.checked }); modal.remove(); done(); }) }, "Save"), h("button", { class: "b sec", onclick: () => modal.remove() }, "Cancel"))));
+  document.body.append(modal);
+}
+function addUser(i, done) { const u = prompt("Username for " + i.name); if (!u) return; const p = prompt("Temporary password (10+ characters)"); if (!p) return; api("newUser", { institution_id: i.id, username: u, password: p }).then(done).catch((e) => alert(e.message)); }
+
+// ---------- routing rules, types, sms, settings
+function rulesTab(main) {
+  const box = h("div"), list = h("div");
+  (async () => { const [insts, ds, types] = await Promise.all([api("institutions"), api("districts"), api("types")]);
+    const ty = h("select", {}, types.map((t) => h("option", { value: t.code }, t.label_en))), di = h("select", {}, h("option", { value: "" }, "All districts"), ds.map((d) => h("option", { value: d.id }, d.name))), ins = h("select", {}, insts.map((i) => h("option", { value: i.id }, i.name))), ro = h("select", {}, h("option", { value: "primary" }, "Main (handles it)"), h("option", { value: "secondary" }, "Copy (informed)")), mv = h("input", { type: "checkbox" });
+    main.prepend(h("div", { class: "card" }, h("h3", {}, "Add a rule"), h("p", { class: "mut" }, "A district rule beats an \"All districts\" rule. A new main institution takes over; the old one stays as a copy."), h("div", { class: "row" }, ty, di, ins, ro, h("label", {}, mv, " Also hand over open reports")), h("button", { class: "b", onclick: () => guard(box, async () => { const r = await api("addRule", { type_code: ty.value, district_id: di.value ? Number(di.value) : undefined, institution_id: Number(ins.value), role: ro.value, move_open: mv.checked }); flash(box, "Rule added" + (r.moved ? ", " + r.moved + " open report(s) handed over" : "") + ".", true); load(); }) }, "Add")));
+  })().catch((e) => flash(box, e.message));
+  async function load() { guard(box, async () => { const rows = await api("rules"); list.replaceChildren(h("div", { class: "card scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Incident", "Where", "Role", "Institution", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows.map((r) => h("tr", {}, h("td", {}, r.type), h("td", {}, r.district), h("td", {}, r.role), h("td", {}, r.institution), h("td", {}, h("button", { class: "b sec", onclick: () => guard(box, async () => { if (confirm("Delete this rule?")) { await api("deleteRule", { id: r.id }); load(); } }) }, "Delete")))))))); }); }
+  main.append(box, list); load();
+}
+function typesTab(main) {
+  const box = h("div"), list = h("div");
+  const blank = { code: "", label_en: "", label_rw: "", label_fr: "", base_score: 30, dup_hours: 12, active: true, sort: 100 };
+  function form(t) { const f = {}; const inp = (k, l, type) => { f[k] = h("input", { value: t[k], type: type || "text" }); return field(l, f[k]); }; const ac = h("input", { type: "checkbox" }); ac.checked = t.active;
+    return h("div", { class: "card" }, h("div", { class: "row" }, inp("code", "Code (a-z, _)"), inp("label_en", "English"), inp("label_rw", "Kinyarwanda"), inp("label_fr", "French")), h("div", { class: "row" }, inp("base_score", "Base urgency 0-100", "number"), inp("dup_hours", "Same-incident window (hours)", "number"), inp("sort", "Order", "number"), h("label", {}, ac, " Active"),
+      h("button", { class: "b", onclick: () => guard(box, async () => { await api("saveType", { code: f.code.value, label_en: f.label_en.value, label_rw: f.label_rw.value, label_fr: f.label_fr.value, base_score: Number(f.base_score.value), dup_hours: Number(f.dup_hours.value), sort: Number(f.sort.value), active: ac.checked }); flash(box, "Saved.", true); load(); }) }, "Save"))); }
+  async function load() { guard(box, async () => { const ts = await api("types"); list.replaceChildren(h("h3", {}, "New incident type"), form(blank), h("h3", {}, "Existing"), ...ts.map(form)); }); }
+  main.append(h("p", { class: "mut" }, "Types appear in the USSD menu in this order. A type that is switched off disappears from the menu. After adding a type, add a routing rule for it, otherwise it goes to the CIVIS administrator."), box, list); load();
+}
+function smsTab(main) { const box = h("div"); main.append(box); guard(box, async () => { const rows = await api("sms"); box.replaceChildren(h("div", { class: "card scroll" }, h("p", { class: "mut" }, "Latest 200 messages. Phone numbers are partly hidden."), h("table", {}, h("thead", {}, h("tr", {}, ["When", "To", "Kind", "Status", "Tries", "Message"].map((x) => h("th", {}, x)))), h("tbody", {}, rows.map((m) => h("tr", {}, h("td", {}, fmt(m.created_at)), h("td", {}, m.to_phone), h("td", {}, m.kind), h("td", {}, m.status), h("td", {}, String(m.attempts)), h("td", {}, m.message))))))); }); }
+function settingsTab(main) { const box = h("div"), n = h("input", { style: "width:100%", maxlength: 90 }); main.append(h("div", { class: "card" }, h("h3", {}, "Emergency numbers shown to citizens"), h("p", { class: "mut" }, "Shown on the USSD screen after a dangerous report (max 90 characters), e.g. \"Police 112, SAMU 912\"."), n, h("div", { class: "row" }, h("button", { class: "b", onclick: () => guard(box, async () => { await api("saveSettings", { emergency_note: n.value }); flash(box, "Saved.", true); }) }, "Save")), box)); guard(box, async () => { n.value = (await api("getSettings")).emergency_note || ""; }); }
+function meTab(main) {
+  const box = h("div"), ph = h("input", { value: ME.institution?.phone || "" }), em = h("input", { value: ME.institution?.email || "" });
+  main.append(h("div", { class: "card" }, h("h3", {}, "Contact for alerts"), h("p", { class: "mut" }, "CIVIS sends an SMS to this number when a report is assigned to you or escalated. Use a number that is monitored at all times."), h("div", { class: "row" }, field("Phone", ph), field("Email", em), h("button", { class: "b", onclick: () => guard(box, async () => { await api("myContact", { phone: ph.value, email: em.value }); flash(box, "Saved.", true); ME = null; }) }, "Save"))),
+    h("div", { class: "card" }, h("button", { class: "b sec", onclick: () => changePwScreen(false) }, "Change password")), box);
+}
+render();
+</script></body></html>

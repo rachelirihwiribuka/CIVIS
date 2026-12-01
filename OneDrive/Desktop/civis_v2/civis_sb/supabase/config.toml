@@ -1,0 +1,4 @@
+project_id = "civis"
+
+[functions.civis]
+verify_jwt = false

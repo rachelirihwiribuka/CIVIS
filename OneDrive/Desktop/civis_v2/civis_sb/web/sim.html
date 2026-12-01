@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CIVIS USSD simulator</title>
+<style>body{font:15px system-ui;background:#10151a;color:#e8edf1;margin:0;padding:16px;display:flex;justify-content:center}.w{max-width:380px;width:100%}input,button{font:inherit;padding:8px;border-radius:8px;border:1px solid #2c3640;background:#1a2129;color:#e8edf1;width:100%;margin:4px 0}button{background:#0b5ed7;border-color:#0b5ed7;cursor:pointer}
+pre{background:#000;color:#9f9;padding:12px;border-radius:10px;min-height:150px;white-space:pre-wrap;font:14px/1.4 ui-monospace,monospace}small{color:#9aa7b2}</style></head><body><div class="w">
+<h2>USSD simulator</h2><small>For testing with a TEST phone number only. Nothing here is real: but reports you finish DO enter the system, so use it on a test deployment.</small>
+<input id="u" placeholder="Full USSD address: https://....supabase.co/functions/v1/civis/ussd/YOUR-SECRET"><input id="p" placeholder="Test phone +25078xxxxxxx" value="+250788000111">
+<button id="d">Dial</button><pre id="s">-</pre><input id="i" placeholder="Type your answer, then Send"><button id="g">Send</button></div><script>
+let sid = "", text = "", live = false; const $ = (x) => document.getElementById(x);
+async function post() { try { const r = await fetch($("u").value.trim(), { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ sessionId: sid, serviceCode: "*384#", phoneNumber: $("p").value.trim(), text, networkCode: "63510" }) }); const t = await r.text(); if (!r.ok) throw new Error("HTTP " + r.status); $("s").textContent = t.replace(/^(CON|END) /, ""); live = t.startsWith("CON"); if (!live) $("s").textContent += "\n\n[session ended]"; } catch (e) { $("s").textContent = "Error: " + e.message; live = false; } }
+$("d").onclick = () => { sid = "SIM" + Date.now(); text = ""; post(); }; $("g").onclick = () => { if (!live) return; text = text ? text + "*" + $("i").value : $("i").value; $("i").value = ""; post(); };
+$("i").addEventListener("keydown", (e) => e.key === "Enter" && $("g").click());
+</script></body></html>
