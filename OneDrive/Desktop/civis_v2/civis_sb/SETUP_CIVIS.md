@@ -11,6 +11,7 @@ IMPORTANT
 ## 1. Create the Supabase project
 1. supabase.com -> New project (pick the region closest to Rwanda). Save the database password.
 2. SQL Editor -> New query -> paste ALL of `sql/001_schema.sql` -> Run. Then paste ALL of `sql/002_seed.sql` -> Run.
+   Then paste ALL of `sql/003_email.sql` -> Run (email notices table; safe to run again).
    (Creates the `civis` schema, all 30 districts, Kigali sectors, incident types, default institutions and routing rules.)
 3. Authentication stays unused. The `civis` schema is not exposed through the public API (leave "Exposed schemas" alone).
 
@@ -28,6 +29,7 @@ Then, with your project reference (Project Settings -> General -> Reference ID):
 * For live: AT_USERNAME=your real app username, AT_SANDBOX=0, and AT_SENDER_ID only if Africa's Talking approved one for you.
 
 ## 3. Deploy the function (from this folder)
+The deploy tool reads `supabase/functions/civis/` : keep the function files there (`functions/civis/` is the copy used by the tests; copy it over before each deploy: `rm -rf supabase/functions/civis && cp -r functions/civis supabase/functions/civis`).
     npx supabase functions deploy civis --no-verify-jwt
 Check:  https://YOUR_REF.supabase.co/functions/v1/civis/health   ->  {"ok":true}
 
@@ -37,6 +39,12 @@ Check:  https://YOUR_REF.supabase.co/functions/v1/civis/health   ->  {"ok":true}
 3. Put the Vercel address in `ALLOWED_ORIGIN` (step 2) and run that `secrets set` line again.
 4. Open the dashboard -> "First time? Create the administrator" -> enter CIVIS_SETUP_SECRET, a username and a strong password (10+). This works only once.
 5. Sign in, choose a new password when asked.
+
+## 4b. Optional: email notices (no SMS needed)
+Create a free account at resend.com, make an API key, then:
+    npx supabase secrets set RESEND_API_KEY=... EMAIL_FROM="CIVIS <alerts@yourdomain>"
+Note: Resend only sends from a domain you have verified with them (their test sender reaches only your own address). Without these two secrets, emails simply wait in the SMS tab list.
+Enter each institution's email in Institutions > Edit. HIGH urgency reports, re-routes and escalations send an email.
 
 ## 5. Institutions
 The seed creates the main institutions (MINEMA, Police, SAMU, RTDA, Fire brigade, City of Kigali, 30 districts ...) WITHOUT phone numbers.

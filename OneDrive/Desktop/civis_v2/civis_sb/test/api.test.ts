@@ -184,3 +184,30 @@ test("web safety: unknown calls, prototype names, bad JSON, big bodies, CORS", a
   expect((await (await H(new Request(`${B}/health`))).json())).toEqual({ ok: true }); expect((await H(new Request(`${B}/nothing`))).status).toBe(404);
   const res = await H(new Request(`${B}/api/me`, { method: "POST", headers: { authorization: "Bearer " + admin } })); expect(res.headers.get("cache-control")).toBe("no-store");
 });
+
+test("email notices: queued for institutions with an email, sent through the email service, retried, never twice", async () => {
+  const { flushEmail } = await import("../functions/civis/email.ts");
+  await ctx.db.q("update civis.institutions set email='ops@gasabo.example.rw' where id=$1", [gasaboId]);
+  const d = (await one("select id from civis.districts where name='Gasabo'")).id, s = (await one("select id from civis.sectors where district_id=$1 order by id offset 5 limit 1", [d])).id;
+  await createReport(ctx, { phone: P(31), lang: "en", typeCode: "fire", districtId: d, sectorId: s, severity: "danger", injuries: "yes", cell: "M" });
+  const q = await ctx.db.q("select to_email, subject, body from civis.email_outbox where to_email='ops@gasabo.example.rw'"); expect(q.length).toBeGreaterThanOrEqual(1);
+  expect(q[0].subject).toContain("CIVIS HIGH"); expect(q[0].body).toContain("Sign in to the CIVIS dashboard"); expect(JSON.stringify(q)).not.toContain(P(31));   // no citizen number in the email
+  expect((await call("emails", {}, officer)).status).toBe(403); expect((await call("emails", {}, admin)).data.length).toBeGreaterThan(0);
+  expect((await flushEmail(ctx, null)).sent).toBe(0);                                       // no email service configured: nothing sent, nothing lost
+  const seen: string[] = []; const ok = { send: async (to: string, sub: string) => { seen.push(to + "|" + sub); await new Promise((r) => setTimeout(r, 10)); return { ok: true, info: "{}" }; } };
+  const pend = (await one("select count(*)::int n from civis.email_outbox where status='pending'")).n;
+  await Promise.all([flushEmail(ctx, ok, 50), flushEmail(ctx, ok, 50), flushEmail(ctx, ok, 50)]); expect(seen.length).toBe(pend);   // three workers at once: each email once
+  await ctx.db.q("insert into civis.email_outbox(to_email,subject,body) values ('bad@x.rw','t','b')");
+  const bad = { send: async () => ({ ok: false, info: "boom" }) };
+  for (let i = 0; i < 5; i++) { await ctx.db.q("update civis.email_outbox set retry_at=now()"); await flushEmail(ctx, bad); }
+  expect(await one("select status, attempts from civis.email_outbox where to_email='bad@x.rw'")).toEqual({ status: "failed", attempts: 5 });
+  await ctx.db.q("update civis.institutions set email='' where id=$1", [gasaboId]);
+});
+
+test("map data: counts per district, open and urgent; officers see only their own", async () => {
+  const a = (await call("mapData", {}, admin)).data; expect(a.length).toBe(30); expect(a.find((x: any) => x.name === "Gasabo").total).toBeGreaterThan(0);
+  const g = a.find((x: any) => x.name === "Gasabo"); expect(g.open).toBeLessThanOrEqual(g.total); expect(g.high).toBeLessThanOrEqual(g.open); expect(a.find((x: any) => x.name === "Rubavu").total).toBe(0);
+  const o = (await call("mapData", {}, officer)).data; expect(o.length).toBe(30); expect(o.reduce((n: number, x: any) => n + x.total, 0)).toBeLessThanOrEqual(a.reduce((n: number, x: any) => n + x.total, 0));
+  const r = (await call("mapData", {}, other)).data; expect(r.reduce((n: number, x: any) => n + x.total, 0)).toBe(0);                  // Rubavu's officer has no reports
+  expect((await call("mapData", {})).status).toBe(401);
+});

@@ -13,6 +13,7 @@ export async function freshCtx(name: string, salt = "test-salt-test-salt-1234"):
   const sql = new SQL({ url: `${BASE}/${dbname}`, max: 12 });
   await sql.unsafe(readFileSync(new URL("../sql/001_schema.sql", import.meta.url), "utf8"));
   await sql.unsafe(readFileSync(new URL("../sql/002_seed.sql", import.meta.url), "utf8"));
+  await sql.unsafe(readFileSync(new URL("../sql/003_email.sql", import.meta.url), "utf8"));
   return { ctx: { db: wrap(sql), cfg: DEFAULT_CFG(salt) }, sql, close: () => sql.close() };
 }
 export const P = (n: number) => "+25078800" + String(n).padStart(4, "0");   // test phone numbers

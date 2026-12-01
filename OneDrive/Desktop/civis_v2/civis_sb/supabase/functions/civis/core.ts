@@ -39,8 +39,14 @@ export async function queueSms(t: Db, phone: string, message: string, kind = "in
   await t.q("insert into civis.sms_outbox(to_phone,kind,message,report_id) values ($1,$2,$3,$4)", [phone, kind, message.slice(0, 300), reportId]);
 }
 export async function notifyInstitution(t: Db, institutionId: number, text: string, reportId: number | null) {
-  const r = await t.q("select phone from civis.institutions where id=$1 and active", [institutionId]);
+  const r = await t.q("select phone, email from civis.institutions where id=$1 and active", [institutionId]);
   if (r[0]?.phone) await queueSms(t, r[0].phone, text, "alert", reportId);
+  if (r[0]?.email) await queueEmail(t, r[0].email, text, reportId);
+}
+/** Email notice for an institution. Waits in the outbox; nothing is sent unless an email service is configured. */
+export async function queueEmail(t: Db, email: string, text: string, reportId: number | null) {
+  const to = String(email || "").trim().toLowerCase(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return;
+  await t.q("insert into civis.email_outbox(to_email,subject,body,report_id) values ($1,$2,$3,$4)", [to, text.slice(0, 90), text.slice(0, 600) + "\n\nSign in to the CIVIS dashboard to act on this report.", reportId]);
 }
 
 /** Most specific rule wins (this district beats the whole country). Returns the main institution and the copies. */

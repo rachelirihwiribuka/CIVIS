@@ -43,7 +43,7 @@ type Op = { admin?: boolean; fn: (ctx: Ctx, u: User, a: any, tok: string) => Pro
 export const OPS: Record<string, Op> = {
   me: { fn: async (ctx, u) => {
     const inst = u.institution_id ? (await ctx.db.q<any>("select id, code, name, type, phone, email from civis.institutions where id=$1", [u.institution_id]))[0] : null;
-    return { username: u.username, role: u.role, must_change: u.must_change, institution: inst, counts: await counts(ctx, u.institution_id) };
+    return { username: u.username, role: u.role, must_change: u.must_change, institution: inst, counts: await counts(ctx, u.role === "super_admin" ? null : u.institution_id) };   // the administrator sees the whole country
   } },
   password: { fn: async (ctx, u, a, tok) => { await changePassword(ctx, u.id, a?.old_password, a?.new_password, tok); return { ok: true }; } },
   myContact: { fn: async (ctx, u, a) => {
@@ -79,8 +79,20 @@ export const OPS: Record<string, Op> = {
       hot_sectors: await q(`select s.name sector, d.name district, count(*)::int n from civis.reports r join civis.sectors s on s.id=r.sector_id join civis.districts d on d.id=r.district_id where {vis} group by 1,2 order by n desc limit 5`),
     };
   } },
+  mapData: { fn: async (ctx, u) => {   // per district: how many reports, how many open, and the worst open urgency. Same visibility rule as the report list.
+    const v = u.role === "super_admin" ? { w: "true", a: [] as any[] } : { w: "r.id in (select report_id from civis.assignments where institution_id=$1)", a: [u.institution_id] };
+    return ctx.db.q<any>(`select d.id, d.name,
+        count(r.id)::int as total,
+        count(r.id) filter (where r.status<>'RESOLVED')::int as open,
+        count(r.id) filter (where r.status<>'RESOLVED' and r.urgency_level='HIGH')::int as high,
+        count(r.id) filter (where r.status<>'RESOLVED' and r.urgency_level='MEDIUM')::int as medium,
+        count(r.id) filter (where r.created_at > now() - interval '24 hours')::int as last_24h
+      from civis.districts d left join civis.reports r on r.district_id=d.id and r.cluster_id is null and ${v.w}
+      group by d.id, d.name order by d.name`, v.a);
+  } },
   // ----- administrators only
   sms: { admin: true, fn: async (ctx) => (await ctx.db.q<any>("select id, to_phone, kind, message, status, attempts, created_at, sent_at from civis.sms_outbox order by id desc limit 50")).map((r) => ({ ...r, to_phone: maskPhone(r.to_phone) })) },
+  emails: { admin: true, fn: (ctx) => ctx.db.q("select id, to_email, subject, status, attempts, created_at, sent_at from civis.email_outbox order by id desc limit 200") },
   adminInstitutions: { admin: true, fn: async (ctx) => {
     const ins = await ctx.db.q<any>("select i.id, i.code, i.name, i.type, i.phone, i.email, i.parent_id, i.active, p.name as parent from civis.institutions i left join civis.institutions p on p.id=i.parent_id order by i.id");
     const users = await ctx.db.q<any>("select id, username, must_change, institution_id, last_login, disabled from civis.users order by id");

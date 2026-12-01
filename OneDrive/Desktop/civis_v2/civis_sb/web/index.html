@@ -68,12 +68,12 @@ function changePwScreen(forced) {
 }
 function shell() {
   const admin = ME.role === "super_admin";
-  const tabs = [["reports", "Reports"], ["stats", "Statistics"], ...(admin ? [["inst", "Institutions"], ["rules", "Routing"], ["types", "Incident types"], ["sms", "SMS"], ["settings", "Settings"]] : []), ["me", "My account"]];
+  const tabs = [["reports", "Reports"], ["map", "Map"], ["stats", "Statistics"], ...(admin ? [["inst", "Institutions"], ["rules", "Routing"], ["types", "Incident types"], ["sms", "SMS"], ["settings", "Settings"]] : []), ["me", "My account"]];
   if (!tabs.some(([k]) => k === TAB)) TAB = "reports";
   const main = h("main");
   $app.append(h("header", {}, h("h1", {}, "CIVIS"), h("span", { class: "mut" }, (ME.institution ? ME.institution.name : "") + " - " + ME.username), h("span", { class: "sp" }), h("span", { class: "mut" }, "Open reports: " + ME.counts.open), h("button", { class: "b sec", onclick: async () => { try { await api("logout"); } catch {} signOutLocal(); } }, "Sign out")),
     h("nav", {}, tabs.map(([k, l]) => h("button", { class: TAB === k ? "on" : "", onclick: () => { TAB = k; render(); } }, l))), main);
-  ({ reports: reportsTab, stats: statsTab, inst: instTab, rules: rulesTab, types: typesTab, sms: smsTab, settings: settingsTab, me: meTab })[TAB](main);
+  ({ reports: reportsTab, map: mapTab, stats: statsTab, inst: instTab, rules: rulesTab, types: typesTab, sms: smsTab, settings: settingsTab, me: meTab })[TAB](main);
 }
 async function guard(box, fn) { try { await fn(); } catch (e) { if (e.mustChange) { render(); return; } flash(box, e.message); } }
 
@@ -81,7 +81,7 @@ async function guard(box, fn) { try { await fn(); } catch (e) { if (e.mustChange
 function reportsTab(main) {
   const box = h("div"), list = h("div"); const f = { status: "", type: "", level: "" };
   const sel = (key, label, opts) => field(label, h("select", { onchange: (e) => { f[key] = e.target.value; load(); } }, h("option", { value: "" }, "All"), opts.map(([v, t]) => h("option", { value: v }, t))));
-  const bar = h("div", { class: "row" }, sel("level", "Urgency", [["HIGH", "High"], ["MEDIUM", "Medium"], ["LOW", "Low"]]), sel("status", "Status", ["ASSIGNED", "ACKNOWLEDGED", "IN_PROGRESS", "RESOLVED"].map((x) => [x, x.replace("_", " ")])), h("span", { id: "ts" }),
+  const bar = h("div", { class: "row" }, sel("level", "Urgency", [["HIGH", "High"], ["MEDIUM", "Medium"], ["LOW", "Low"]]), sel("status", "Status", [["ASSIGNED", "Assigned (not yet acknowledged)"], ["IN_PROGRESS", "In progress"], ["RESOLVED", "Resolved"]]), h("span", { id: "ts" }),
     h("button", { class: "b sec", onclick: load }, "Refresh"), h("button", { class: "b sec", onclick: csv }, "Download CSV"));
   api("types").then((t) => bar.insertBefore(sel("type", "Type", t.map((x) => [x.code, x.label_en])), bar.children[2])).catch(() => {});
   async function csv() { guard(box, async () => { const r = await fetch(API + "/api/reportsCsv", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + TOKEN }, body: JSON.stringify(f) }); if (!r.ok) throw new Error("Could not export"); const a = h("a", { href: URL.createObjectURL(await r.blob()), download: "incidents.csv" }); document.body.append(a); a.click(); a.remove(); }); }
@@ -96,7 +96,7 @@ async function openReport(r, reload) {
   const close = () => { modal.remove(); reload && reload(); };
   try {
     const d = await api("reportGet", { id: r.id }); const admin = ME.role === "super_admin";
-    const note = h("input", { placeholder: "Note (optional)", style: "flex:1" }), st = h("select", {}, ["ACKNOWLEDGED", "IN_PROGRESS", "RESOLVED"].map((x) => h("option", { value: x }, x.replace("_", " "))));
+    const note = h("input", { placeholder: "Note (optional)", style: "flex:1" }), st = h("select", {}, [["IN_PROGRESS", "In progress (acknowledge)"], ["RESOLVED", "Resolved"]].map(([v, l]) => h("option", { value: v }, l)));
     const setBtn = h("button", { class: "b", onclick: () => guard(box, async () => { await api("setStatus", { id: r.id, status: st.value, note: note.value }); flash(box, "Status updated. The citizen is informed by SMS.", true); setTimeout(close, 700); }) }, "Update status");
     const insts = await api("institutions"), who = h("select", {}, insts.map((i) => h("option", { value: i.id }, i.name))), why = h("input", { placeholder: "Reason (required)", style: "flex:1" });
     const rr = h("button", { class: "b sec", onclick: () => guard(box, async () => { if (!confirm("Hand this report to " + who.selectedOptions[0].text + "?")) return; await api("reroute", { id: r.id, institution_id: Number(who.value), reason: why.value }); flash(box, "Report re-routed.", true); setTimeout(close, 700); }) }, "Re-route");
@@ -110,12 +110,36 @@ async function openReport(r, reload) {
   } catch (e) { body.replaceChildren(h("p", {}, e.message), h("button", { class: "b", onclick: close }, "Close")); }
 }
 
+// ---------- map (no outside service: one circle per district, drawn here)
+const DCENTRE = { Gasabo: [-1.87, 30.12], Kicukiro: [-1.97, 30.1], Nyarugenge: [-1.95, 30.05], Gisagara: [-2.59, 29.83], Huye: [-2.6, 29.74], Kamonyi: [-1.97, 29.9], Muhanga: [-2.08, 29.75], Nyamagabe: [-2.47, 29.57], Nyanza: [-2.35, 29.75], Nyaruguru: [-2.72, 29.55], Ruhango: [-2.23, 29.78],
+  Karongi: [-2.07, 29.35], Ngororero: [-1.88, 29.6], Nyabihu: [-1.7, 29.5], Nyamasheke: [-2.35, 29.15], Rubavu: [-1.71, 29.32], Rusizi: [-2.5, 28.9], Rutsiro: [-1.95, 29.32],
+  Burera: [-1.45, 29.85], Gakenke: [-1.7, 29.8], Gicumbi: [-1.57, 30.07], Musanze: [-1.5, 29.63], Rulindo: [-1.72, 29.98],
+  Bugesera: [-2.2, 30.15], Gatsibo: [-1.6, 30.4], Kayonza: [-1.9, 30.6], Kirehe: [-2.25, 30.7], Ngoma: [-2.17, 30.48], Nyagatare: [-1.3, 30.33], Rwamagana: [-1.95, 30.43] };
+function mapTab(main) {
+  const box = h("div"), wrap = h("div", { class: "card" }); main.append(box, wrap);
+  guard(box, async () => { const rows = await api("mapData"); const NS = "http://www.w3.org/2000/svg", W = 760, H = 560, LAT0 = -1.15, LAT1 = -2.85, LNG0 = 28.8, LNG1 = 30.85;
+    const x = (lng) => 30 + ((lng - LNG0) / (LNG1 - LNG0)) * (W - 60), y = (lat) => 20 + ((LAT0 - lat) / (LAT0 - LAT1)) * (H - 40);
+    const el = (n, a, ...k) => { const e = document.createElementNS(NS, n); for (const [kk, v] of Object.entries(a || {})) e.setAttribute(kk, v); k.forEach((c) => e.append(c.nodeType ? c : document.createTextNode(String(c)))); return e; };
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, style: "width:100%;height:auto;background:rgba(120,140,160,.08);border-radius:8px", role: "img", "aria-label": "Map of open reports by district" });
+    const max = Math.max(1, ...rows.map((r) => r.open)); const col = (r) => (r.high ? "#c62828" : r.medium ? "#e08a00" : r.open ? "#2e7d32" : "none");
+    const LBL = (n, cx, cy, rad) => n === "Gasabo" ? { x: cx + rad * 0.7, y: cy - rad - 4, "text-anchor": "start", "font-size": "11", fill: "currentColor" } : n === "Nyarugenge" ? { x: cx - rad - 4, y: cy + 4, "text-anchor": "end", "font-size": "11", fill: "currentColor" } : n === "Kicukiro" ? { x: cx + rad * 0.5, y: cy + rad + 12, "text-anchor": "start", "font-size": "11", fill: "currentColor" } : { x: cx, y: cy + rad + 12, "text-anchor": "middle", "font-size": "11", fill: "currentColor" };   // the three Kigali districts are almost on top of each other
+    rows.filter((r) => DCENTRE[r.name]).sort((a, b) => b.open - a.open).forEach((r) => { const [la, lo] = DCENTRE[r.name], cx = x(lo), cy = y(la), rad = r.open ? 10 + 22 * Math.sqrt(r.open / max) : 4;
+      svg.append(el("g", {}, el("title", {}, `${r.name}: ${r.open} open (${r.high} high), ${r.total} in total, ${r.last_24h} in the last 24 h`),
+        el("circle", { cx, cy, r: rad, fill: col(r), "fill-opacity": r.open ? ".55" : "0", stroke: r.open ? col(r) : "#8a99a6", "stroke-width": r.open ? 2 : 1 }),
+        el("text", LBL(r.name, cx, cy, rad), r.name + (r.open ? " (" + r.open + ")" : ""))));
+    });
+    const legend = h("p", { class: "mut" }, "Circle size = open reports. Red: at least one HIGH urgency. Orange: medium. Green: low only. Grey ring: nothing open. Positions are approximate district centres. Hover or tap a circle for the numbers.");
+    const top = rows.filter((r) => r.open).sort((a, b) => b.high - a.high || b.open - a.open).slice(0, 8);
+    wrap.replaceChildren(svg, legend, h("h3", {}, "Districts needing attention"), top.length ? h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["District", "Open", "High", "Medium", "Last 24 h", "Total"].map((c) => h("th", {}, c)))), h("tbody", {}, top.map((r) => h("tr", {}, [r.name, r.open, r.high, r.medium, r.last_24h, r.total].map((c) => h("td", {}, String(c)))))))) : h("p", { class: "mut" }, "No open reports."));
+  });
+}
+
 // ---------- statistics
 function statsTab(main) {
   const box = h("div"); main.append(box);
   guard(box, async () => { const s = await api("stats"); const total = s.by_status.reduce((a, x) => a + x.n, 0), n = (k) => (s.by_status.find((x) => x.k === k) || {}).n || 0;
     const tbl = (head, rows) => h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, head.map((x) => h("th", {}, x)))), h("tbody", {}, rows.map((r) => h("tr", {}, r.map((c) => h("td", {}, String(c ?? "-"))))))));
-    box.replaceChildren(h("div", { class: "grid" }, [["Total", total], ["Assigned", n("ASSIGNED")], ["In progress", n("IN_PROGRESS") + n("ACKNOWLEDGED")], ["Resolved", n("RESOLVED")]].map(([l, v]) => h("div", { class: "card" }, h("div", { class: "mut" }, l), h("div", { class: "big" }, String(v))))),
+    box.replaceChildren(h("div", { class: "grid" }, [["Total", total], ["Assigned", n("ASSIGNED")], ["In progress", n("IN_PROGRESS")], ["Resolved", n("RESOLVED")]].map(([l, v]) => h("div", { class: "card" }, h("div", { class: "mut" }, l), h("div", { class: "big" }, String(v))))),
       h("div", { class: "card" }, h("h3", {}, "Institution performance"), tbl(["Institution", "Reports", "Resolved", "Avg hours to resolve", "Escalated"], s.performance.map((p) => [p.institution, p.total, p.resolved, p.avg_hours, p.escalated]))),
       h("div", { class: "grid" }, h("div", { class: "card" }, h("h3", {}, "By type"), tbl(["Type", "Reports"], s.by_type.map((x) => [x.k, x.n]))), h("div", { class: "card" }, h("h3", {}, "Hot sectors"), tbl(["Sector", "District", "Reports"], s.hot_sectors.map((x) => [x.sector, x.district, x.n])))),
       h("div", { class: "card" }, h("h3", {}, "Community verification"), h("p", {}, `${s.verification.confirm} confirmations and ${s.verification.dispute} disputes on ${s.verification.reports_with_answers} reports. These are citizen signals only, never an official confirmation.`))); });
@@ -166,7 +190,7 @@ function typesTab(main) {
   async function load() { guard(box, async () => { const ts = await api("types"); list.replaceChildren(h("h3", {}, "New incident type"), form(blank), h("h3", {}, "Existing"), ...ts.map(form)); }); }
   main.append(h("p", { class: "mut" }, "Types appear in the USSD menu in this order. A type that is switched off disappears from the menu. After adding a type, add a routing rule for it, otherwise it goes to the CIVIS administrator."), box, list); load();
 }
-function smsTab(main) { const box = h("div"); main.append(box); guard(box, async () => { const rows = await api("sms"); box.replaceChildren(h("div", { class: "card scroll" }, h("p", { class: "mut" }, "Latest 200 messages. Phone numbers are partly hidden."), h("table", {}, h("thead", {}, h("tr", {}, ["When", "To", "Kind", "Status", "Tries", "Message"].map((x) => h("th", {}, x)))), h("tbody", {}, rows.map((m) => h("tr", {}, h("td", {}, fmt(m.created_at)), h("td", {}, m.to_phone), h("td", {}, m.kind), h("td", {}, m.status), h("td", {}, String(m.attempts)), h("td", {}, m.message))))))); }); }
+function smsTab(main) { const box = h("div"), eb = h("div"); main.append(box, eb); guard(eb, async () => { const em = await api("emails"); eb.replaceChildren(h("div", { class: "card scroll" }, h("h3", {}, "Email notices to institutions"), em.length ? h("table", {}, h("thead", {}, h("tr", {}, ["When", "To", "Subject", "Status", "Tries"].map((x) => h("th", {}, x)))), h("tbody", {}, em.map((m) => h("tr", {}, h("td", {}, fmt(m.created_at)), h("td", {}, m.to_email), h("td", {}, m.subject), h("td", {}, m.status), h("td", {}, String(m.attempts)))))) : h("p", { class: "mut" }, "None yet."))); }); guard(box, async () => { const rows = await api("sms"); box.replaceChildren(h("div", { class: "card scroll" }, h("p", { class: "mut" }, "Latest 200 messages. Phone numbers are partly hidden."), h("table", {}, h("thead", {}, h("tr", {}, ["When", "To", "Kind", "Status", "Tries", "Message"].map((x) => h("th", {}, x)))), h("tbody", {}, rows.map((m) => h("tr", {}, h("td", {}, fmt(m.created_at)), h("td", {}, m.to_phone), h("td", {}, m.kind), h("td", {}, m.status), h("td", {}, String(m.attempts)), h("td", {}, m.message))))))); }); }
 function settingsTab(main) { const box = h("div"), n = h("input", { style: "width:100%", maxlength: 90 }); main.append(h("div", { class: "card" }, h("h3", {}, "Emergency numbers shown to citizens"), h("p", { class: "mut" }, "Shown on the USSD screen after a dangerous report (max 90 characters), e.g. \"Police 112, SAMU 912\"."), n, h("div", { class: "row" }, h("button", { class: "b", onclick: () => guard(box, async () => { await api("saveSettings", { emergency_note: n.value }); flash(box, "Saved.", true); }) }, "Save")), box)); guard(box, async () => { n.value = (await api("getSettings")).emergency_note || ""; }); }
 function meTab(main) {
   const box = h("div"), ph = h("input", { value: ME.institution?.phone || "" }), em = h("input", { value: ME.institution?.email || "" });

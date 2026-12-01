@@ -19,6 +19,10 @@ const { chromium } = require("playwright"); const assert = require("node:assert"
   assert.ok(await pg.locator("text=+25078***001").count()); assert.equal(await pg.locator("text=+250788000001").count(), 0);
   await pg.selectOption(".modal select >> nth=0", "IN_PROGRESS"); await pg.click("button:has-text('Update status')"); await pg.waitForSelector("text=Status updated");
   await pg.waitForSelector(".modal", { state: "detached" }); assert.ok((await pg.locator("tbody tr").first().innerText()).includes("IN PROGRESS"));
+  // map
+  await pg.click("nav >> text=Map"); await pg.waitForSelector("svg circle"); await pg.waitForTimeout(300); assert.equal(await pg.locator("svg g").count(), 30); assert.ok((await pg.locator("svg title").first().innerHTML()).length > 5); assert.ok(await pg.locator("text=Districts needing attention").count());
+  await pg.screenshot({ path: "/tmp/ui_map.png" });
+  await pg.click("nav >> text=Reports");
   // statistics
   await pg.click("nav >> text=Statistics"); await pg.waitForSelector("text=Institution performance"); assert.ok(await pg.locator("text=Hot sectors").count());
   // create an institution

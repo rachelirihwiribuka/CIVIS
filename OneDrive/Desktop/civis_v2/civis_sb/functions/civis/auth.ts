@@ -1,6 +1,7 @@
 // Passwords, sign-in, sessions. Sessions live in the database (not in memory), expire, and are cut when the password changes.
 import { randomBytes, pbkdf2, createHash, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
+import { Buffer } from "node:buffer";   // Deno has no global Buffer (Node and Bun do)
 import type { Ctx } from "./types.ts";
 import { Invalid } from "./types.ts";
 

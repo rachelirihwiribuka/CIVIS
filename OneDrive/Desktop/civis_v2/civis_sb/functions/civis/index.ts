@@ -4,6 +4,7 @@
 import postgres from "https://deno.land/x/postgresjs@v3.4.5/mod.js";
 import { makeHandler } from "./handler.ts";
 import { africasTalking } from "./sms.ts";
+import { resend } from "./email.ts";
 import { DEFAULT_CFG, type Db } from "./types.ts";
 
 const env = (k: string, d = "") => Deno.env.get(k) ?? d;
@@ -15,8 +16,10 @@ const salt = env("CIVIS_PRIVACY_SALT");
 if (salt.length < 16) console.error("CIVIS_PRIVACY_SALT is missing or too short: set a long random secret.");
 const at = env("AT_API_KEY") ? africasTalking({ username: env("AT_USERNAME", "sandbox"), apiKey: env("AT_API_KEY"), sandbox: env("AT_SANDBOX", "1") === "1", senderId: env("AT_SENDER_ID") || undefined }) : null;
 
+const mail = env("RESEND_API_KEY") && env("EMAIL_FROM") ? resend({ apiKey: env("RESEND_API_KEY"), from: env("EMAIL_FROM") }) : null;   // optional: email notices
+
 const handler = makeHandler({
-  ctx: { db, cfg: DEFAULT_CFG(salt) }, sender: at,
+  ctx: { db, cfg: DEFAULT_CFG(salt) }, sender: at, emailSender: mail,
   env: { ussdSecret: env("CIVIS_USSD_SECRET"), setupSecret: env("CIVIS_SETUP_SECRET"), cronSecret: env("CIVIS_CRON_SECRET"), allowedOrigin: env("ALLOWED_ORIGIN") },
   waitUntil: (p) => { try { (globalThis as any).EdgeRuntime.waitUntil(p); } catch { p.catch(() => { }); } },
 });

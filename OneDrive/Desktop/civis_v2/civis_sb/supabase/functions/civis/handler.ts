@@ -5,11 +5,12 @@ import { Invalid } from "./types.ts";
 import { OPS, Forbidden, reportsCsv } from "./api.ts";
 import { checkNewPassword, createUser, login, logout, userOfToken, type User } from "./auth.ts";
 import { escalateOverdue } from "./core.ts";
+import { flushEmail, type EmailSender } from "./email.ts";
 import { flushSms, type SmsSender } from "./sms.ts";
 import { handle as ussd } from "./ussd.ts";
 
 export interface Deps {
-  ctx: Ctx; sender: SmsSender | null;
+  ctx: Ctx; sender: SmsSender | null; emailSender?: EmailSender | null;
   env: { ussdSecret: string; setupSecret: string; cronSecret: string; allowedOrigin: string };
   waitUntil: (p: Promise<any>) => void;
 }
@@ -26,6 +27,7 @@ export function makeHandler(d: Deps) {
   const ip = (req: Request) => (req.headers.get("x-forwarded-for") ?? req.headers.get("cf-connecting-ip") ?? "?").split(",")[0].trim();
   const bearer = (req: Request) => (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   const flushLater = () => d.waitUntil(flushSms(d.ctx, d.sender).catch((e) => console.error("sms flush", e)));
+  const flushEmailLater = () => d.waitUntil(flushEmail(d.ctx, d.emailSender ?? null).catch((e) => console.error("email flush", e)));
 
   return async function handler(req: Request): Promise<Response> {
     const url = new URL(req.url);
@@ -43,17 +45,17 @@ export function makeHandler(d: Deps) {
           const f = new URLSearchParams(await req.text());
           reply = await ussd(d.ctx, f.get("phoneNumber") ?? "", (f.get("text") ?? "").slice(0, 400), f.get("sessionId") || null);
         } catch (e) { console.error("USSD error", e); reply = "END Service temporarily unavailable. Please try again."; }
-        flushLater();
-        return new Response(reply, { headers: { "content-type": "text/plain; charset=utf-8" } });
+        flushLater(); flushEmailLater();
+        return new Response(reply, { headers: { "content-type": "text/plain; charset=utf-8", ...cors(req) } });   // CORS only so the browser test page can read it; Africa's Talking does not need it
       }
 
       // ---- timer: escalation + SMS retries + housekeeping (called every few minutes by a Supabase scheduled job)
       if (path === "/cron/tick" && req.method === "POST") {
         if (!same(req.headers.get("x-cron-secret") ?? "", d.env.cronSecret)) return new Response("Not found", { status: 404 });
-        const escalated = await escalateOverdue(d.ctx), sms = await flushSms(d.ctx, d.sender, 100);
+        const escalated = await escalateOverdue(d.ctx), sms = await flushSms(d.ctx, d.sender, 100), email = await flushEmail(d.ctx, d.emailSender ?? null, 100);
         await d.ctx.db.q("delete from civis.sessions where expires_at < now()"); await d.ctx.db.q("delete from civis.ussd_sessions where created_at < now() - interval '1 day'");
         await d.ctx.db.q("delete from civis.login_attempts where at < now() - interval '1 day'");
-        return json(req, { ok: true, escalated, sms });
+        return json(req, { ok: true, escalated, sms, email });
       }
 
       const am = path.match(/^\/api\/([A-Za-z]+)$/);
@@ -91,7 +93,7 @@ export function makeHandler(d: Deps) {
       if (o.admin && user.role !== "super_admin") return json(req, { ok: false, error: "Administrators only" }, 403);
       if (user.must_change && !["me", "password", "logout"].includes(op)) return json(req, { ok: false, error: "Change your password first", must_change: true }, 403);
       const data = await o.fn(d.ctx, user, body, token);
-      if (["setStatus", "reroute", "addRule", "runEscalation"].includes(op)) flushLater();
+      if (["setStatus", "reroute", "addRule", "runEscalation"].includes(op)) { flushLater(); flushEmailLater(); }
       return json(req, { ok: true, data });
     } catch (e) {
       if (e instanceof Invalid) return json(req, { ok: false, error: e.message }, 400);
