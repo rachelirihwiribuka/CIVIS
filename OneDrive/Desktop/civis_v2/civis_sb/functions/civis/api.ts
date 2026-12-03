@@ -1,7 +1,9 @@
 // The officer/admin API. Every operation: (ctx, user, args) -> data. Errors are thrown as Invalid (400) or Forbidden (403).
 import type { Ctx } from "./types.ts";
 import { Invalid } from "./types.ts";
-import { PLACEHOLDER, escalateOverdue, isRwandaPhone, maskPhone, normalizePhone, reroute, summary, updateStatus } from "./core.ts";
+import { PLACEHOLDER, escalateOverdue, explainReport, isRwandaPhone, maskPhone, normalizePhone, reroute, summary, updateStatus } from "./core.ts";
+import { accountabilityIndex, MIN_ASSIGNED, MIN_FEEDBACK, WEIGHTS } from "./accountability.ts";
+import { METHOD, WEEKS, runForecast } from "./forecast.ts";
 import { USERNAME_RE, changePassword, createUser, resetPassword, type User } from "./auth.ts";
 
 export class Forbidden extends Error { }
@@ -57,7 +59,7 @@ export const OPS: Record<string, Op> = {
     if (!r) throw new Invalid("Not found");
     const history = await ctx.db.q("select status,note,actor,at from civis.report_history where report_id=$1 order by id", [rid]);
     const assigned = await ctx.db.q("select i.name, a.role from civis.assignments a join civis.institutions i on i.id=a.institution_id where report_id=$1", [rid]);
-    return { ref: r.ref, type: r.type, status: r.status, severity: r.severity, injuries: r.injuries, cell: r.cell, landmark: r.landmark, community: await summary(ctx.db, rid), history, assigned, reporter: maskPhone(r.phone) };
+    return { ref: r.ref, type: r.type, status: r.status, severity: r.severity, injuries: r.injuries, cell: r.cell, landmark: r.landmark, community: await summary(ctx.db, rid), explanation: await explainReport(ctx.db, r.cluster_id ?? r.id), history, assigned, reporter: maskPhone(r.phone) };
   } },
   setStatus: { fn: async (ctx, u, a) => { const rid = int(a?.id, "Report"); await canTouch(ctx, u, rid); await updateStatus(ctx, rid, str(a?.status, 20), str(a?.note, 300), u.username); return { ok: true }; } },
   reroute: { fn: async (ctx, u, a) => { const rid = int(a?.id, "Report"); await canTouch(ctx, u, rid); await reroute(ctx, rid, int(a?.institution_id, "Institution"), str(a?.reason, 300), u.username); return { ok: true }; } },
@@ -89,6 +91,50 @@ export const OPS: Record<string, Op> = {
         count(r.id) filter (where r.created_at > now() - interval '24 hours')::int as last_24h
       from civis.districts d left join civis.reports r on r.district_id=d.id and r.cluster_id is null and ${v.w}
       group by d.id, d.name order by d.name`, v.a);
+  } },
+  // ----- weekly forecast (a PREDICTION, shown separately from real incidents)
+  forecast: { fn: async (ctx, u) => {
+    const week = (await ctx.db.q<any>("select to_char(date_trunc('week', now() at time zone 'Africa/Kigali'), 'YYYY-MM-DD') w"))[0].w;
+    const args: any[] = [week]; let vis = "";
+    if (u.role !== "super_admin") { args.push(u.institution_id ?? 0); vis = "and exists (select 1 from civis.routing_rules rr where rr.institution_id=$2 and rr.type_code=f.type_code and (rr.district_id is null or rr.district_id=f.district_id))"; }   // an officer sees the forecast for what their institution is responsible for
+    const rows = await ctx.db.q<any>(
+      `select d.name district, it.label_en type, f.expected::float, f.p_any::float, f.trend, f.risk, f.incidents_used, f.weeks_used
+       from civis.weekly_forecasts f join civis.districts d on d.id=f.district_id join civis.incident_types it on it.code=f.type_code
+       where f.week_start=$1::date ${vis} order by (f.risk='HIGH') desc, (f.risk='MEDIUM') desc, f.expected desc limit 200`, args);
+    const run = (await ctx.db.q<any>("select series, backtest_points, model_mae::float, naive_mae::float, generated_at from civis.forecast_runs where week_start=$1::date", [week]))[0] ?? null;
+    return { week_start: week, rows, run, method: METHOD,
+      how: `For each district and incident type, CIVIS takes the last ${WEEKS} complete weeks of real incidents (duplicates merged), smooths them so recent weeks count more, and predicts the expected number for this week. 'Chance' is the probability of at least one incident. Combinations with fewer than 3 incidents in ${WEEKS} weeks get no prediction. It does not know the weather or events. Predictions are not confirmed incidents.`,
+      accuracy: run && run.backtest_points ? `Tested on past weeks (${run.backtest_points} tests): average error ${run.model_mae} incidents per week, against ${run.naive_mae} for the simple guess "same as last week". Only combinations that had incidents are tested.` : "Not enough history yet to measure accuracy. Treat these predictions with extra care." };
+  } },
+  accountability: { fn: async (ctx, u) => {
+    const h = ctx.cfg.escalationHours, args: any[] = [h.HIGH, h.MEDIUM, h.LOW]; let vis = "";
+    if (u.role !== "super_admin") { args.push(u.institution_id ?? 0); vis = "and i.id=$4"; }   // an officer sees only their own institution
+    const rows = await ctx.db.q<any>(
+      `select i.id, i.name, count(*)::int assigned,
+         count(*) filter (where ack.at is not null)::int acknowledged,
+         count(*) filter (where r.status='RESOLVED')::int resolved,
+         count(*) filter (where r.status<>'RESOLVED')::int pending,
+         count(*) filter (where ack.at is null and r.status<>'RESOLVED' and r.assigned_at < now() - make_interval(hours => case r.urgency_level when 'HIGH' then $1::int when 'MEDIUM' then $2::int else $3::int end))::int overdue,
+         round((avg(extract(epoch from (ack.at - r.assigned_at))/3600) filter (where ack.at is not null))::numeric, 1)::float avg_response_h,
+         round((avg(extract(epoch from (r.resolved_at - r.created_at))/3600) filter (where r.resolved_at is not null))::numeric, 1)::float avg_resolution_h
+       from civis.reports r join civis.institutions i on i.id=r.institution_id
+       left join lateral (select min(x.at) at from civis.report_history x where x.report_id=r.id and x.status in ('IN_PROGRESS','RESOLVED') and x.actor not in ('system','citizen') and x.at >= r.assigned_at) ack on true
+       where r.cluster_id is null ${vis} group by i.id, i.name order by i.name`, args);
+    const fb = await ctx.db.q<any>(
+      `select r.institution_id iid, count(*)::int n, count(*) filter (where f.outcome='resolved')::int ok, count(*) filter (where f.outcome='partial')::int partial, count(*) filter (where f.outcome='not_resolved')::int bad
+       from civis.report_feedback f join civis.reports r on r.id=f.report_id group by 1`);
+    const wk = await ctx.db.q<any>(
+      `select r.institution_id iid, to_char(date_trunc('week', r.created_at at time zone 'Africa/Kigali'), 'YYYY-MM-DD') week, count(*)::int assigned, count(*) filter (where r.status='RESOLVED')::int resolved
+       from civis.reports r where r.cluster_id is null and r.institution_id is not null and r.created_at > now() - interval '8 weeks' group by 1, 2 order by 2`);
+    const out = rows.map((r: any) => {
+      const f = fb.find((x: any) => x.iid === r.id) ?? { n: 0, ok: 0, partial: 0, bad: 0 };
+      const idx = accountabilityIndex({ assigned: r.assigned, acknowledged: r.acknowledged, resolved: r.resolved, overdue: r.overdue, avgResponseH: r.avg_response_h, feedback: f });
+      return { institution_id: r.id, institution: r.name, assigned: r.assigned, acknowledged: r.acknowledged, resolved: r.resolved, pending: r.pending, overdue: r.overdue,
+        avg_response_h: r.avg_response_h, avg_resolution_h: r.avg_resolution_h, feedback: f, index: idx, weekly: wk.filter((x: any) => x.iid === r.id).map((x: any) => ({ week: x.week, assigned: x.assigned, resolved: x.resolved })) };
+    });
+    return { institutions: out,
+      explain: { weights: WEIGHTS, min_assigned: MIN_ASSIGNED, min_feedback: MIN_FEEDBACK,
+        text: "Acknowledged = an officer changed the status (in progress or resolved) after the report was assigned. Response time = assignment until that first officer action. Resolution time = report created until resolved. Overdue = still not acknowledged after 2 h (HIGH), 24 h (MEDIUM) or 72 h (LOW). Satisfaction comes only from citizen feedback after resolution. The index is a transparent summary of these numbers; it is not proof of good or bad service on its own, and weekly figures count reports by the week they were made." } };
   } },
   // ----- administrators only
   sms: { admin: true, fn: async (ctx) => (await ctx.db.q<any>("select id, to_phone, kind, message, status, attempts, created_at, sent_at from civis.sms_outbox order by id desc limit 50")).map((r) => ({ ...r, to_phone: maskPhone(r.to_phone) })) },
@@ -149,6 +195,14 @@ export const OPS: Record<string, Op> = {
     if (!(await ctx.db.q("update civis.users set disabled=$2 where id=$1 returning id", [id, dis])).length) throw new Invalid("User not found");
     if (dis) await ctx.db.q("delete from civis.sessions where user_id=$1", [id]); return { ok: true };
   } },
+  // Remove a login for good. (Switching it off keeps it; this does not.) Its sign-in sessions are deleted with it.
+  // Reports keep the username in their history because history stores the name as text.
+  removeUser: { admin: true, fn: async (ctx, u, a) => {
+    const id = int(a?.id, "User"); if (id === u.id) throw new Invalid("You cannot remove your own login");
+    const t = (await ctx.db.q<any>("select role from civis.users where id=$1", [id]))[0]; if (!t) throw new Invalid("User not found");
+    if (t.role === "super_admin") { const left = (await ctx.db.q<any>("select count(*)::int n from civis.users where role='super_admin' and not disabled and id<>$1", [id]))[0].n; if (!left) throw new Invalid("At least one administrator must stay active"); }
+    await ctx.db.q("delete from civis.users where id=$1", [id]); return { ok: true };
+  } },
   rules: { admin: true, fn: (ctx) => ctx.db.q(
     `select rr.id, rr.type_code, it.label_en as type, rr.role, rr.priority, i.name as institution, coalesce(d.name,'All districts') as district
      from civis.routing_rules rr join civis.institutions i on i.id=rr.institution_id join civis.incident_types it on it.code=rr.type_code left join civis.districts d on d.id=rr.district_id
@@ -183,6 +237,7 @@ export const OPS: Record<string, Op> = {
   saveSettings: { admin: true, fn: async (ctx, _u, a) => {   // the only setting for now: the emergency numbers shown to citizens who report danger
     const note = str(a?.emergency_note, 90); await ctx.db.q("insert into civis.settings(k,v) values ('emergency_note',$1) on conflict (k) do update set v=$1", [note]); return { ok: true };
   } },
+  runForecast: { admin: true, fn: async (ctx) => runForecast(ctx) },
   runEscalation: { admin: true, fn: async (ctx) => ({ escalated: await escalateOverdue(ctx) }) },
 };
 
