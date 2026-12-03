@@ -90,7 +90,7 @@ test("an officer sees and touches only the reports of their institution; admin-o
   expect((await call("reportGet", { id: r2.id }, officer)).status).toBe(403); expect((await call("setStatus", { id: r2.id, status: "RESOLVED" }, officer)).status).toBe(403); expect((await call("reroute", { id: r2.id, institution_id: gasaboId, reason: "x" }, officer)).status).toBe(403);
   const det = await call("reportGet", { id: r1.id }, officer); expect(det.data.reporter).toBe("+25078***001"); expect(JSON.stringify(det.data)).not.toContain(P(1));   // the reporter's number is masked
   expect(det.data.history.length).toBeGreaterThanOrEqual(2);
-  for (const op of ["sms", "adminInstitutions", "newInstitution", "editInstitution", "renameUser", "newUser", "resetPassword", "setUserDisabled", "rules", "addRule", "deleteRule", "saveType", "getSettings", "saveSettings", "runEscalation"]) expect((await call(op, {}, officer)).status).toBe(403);
+  for (const op of ["sms", "adminInstitutions", "newInstitution", "editInstitution", "renameUser", "newUser", "resetPassword", "setUserDisabled", "removeUser", "rules", "addRule", "deleteRule", "saveType", "getSettings", "saveSettings", "runEscalation"]) expect((await call(op, {}, officer)).status).toBe(403);
   expect((await call("setStatus", { id: r1.id, status: "IN_PROGRESS", note: "on site" }, officer)).ok).toBe(true); expect((await call("setStatus", { id: r1.id, status: "BOGUS" }, officer)).error).toBe("Invalid status");
   expect((await call("reroute", { id: r1.id, institution_id: gasaboId, reason: "" }, officer)).error).toContain("reason");
   expect((await call("reportGet", { id: "abc" }, officer)).error).toContain("not valid");
@@ -128,6 +128,17 @@ test("users: rename, reset password (cuts their sessions), switch off (cuts sess
   expect((await call("setUserDisabled", { id: g.id, disabled: true }, admin)).ok).toBe(true); expect((await call("me", {}, officer)).status).toBe(401); expect((await call("login", { username: "gasabo.ops", password: PW })).status).toBe(401);
   expect((await call("setUserDisabled", { id: g.id, disabled: false }, admin)).ok).toBe(true); officer = await login("gasabo.ops");
   expect((await call("setUserDisabled", { id: boss.id, disabled: true }, admin)).error).toContain("your own login");
+});
+test("users: a login can be removed for good (sessions cut, not yourself, unknown user)", async () => {
+  const inst = (await call("adminInstitutions", {}, admin)).data, gid = inst.find((i: any) => i.users.some((u: any) => u.username === "gasabo.ops")).id, boss = inst.flatMap((i: any) => i.users).find((u: any) => u.username === "boss");
+  expect((await call("newUser", { institution_id: gid, username: "temp.user", password: "Temp-user-pass-2026" }, admin)).ok).toBe(true);
+  const tok = (await call("login", { username: "temp.user", password: "Temp-user-pass-2026" })).data.token; expect(tok).toBeTruthy();
+  const tu = (await call("adminInstitutions", {}, admin)).data.flatMap((i: any) => i.users).find((u: any) => u.username === "temp.user");
+  expect((await call("removeUser", { id: tu.id }, admin)).ok).toBe(true);
+  expect((await call("me", {}, tok)).status).toBe(401); expect((await call("login", { username: "temp.user", password: "Temp-user-pass-2026" })).status).toBe(401);
+  expect((await call("adminInstitutions", {}, admin)).data.flatMap((i: any) => i.users).some((u: any) => u.username === "temp.user")).toBe(false);
+  expect((await call("removeUser", { id: tu.id }, admin)).error).toContain("not found"); expect((await call("removeUser", { id: boss.id }, admin)).error).toContain("your own login");
+  expect((await call("removeUser", {}, admin)).error).toContain("not valid");
 });
 test("routing rules: validation, a new main institution takes over, open reports can be handed over", async () => {
   const insts = (await call("adminInstitutions", {}, admin)).data, rc = insts.find((i: any) => i.name === "Red Cross Rwanda");
