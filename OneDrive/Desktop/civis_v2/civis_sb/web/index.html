@@ -68,12 +68,12 @@ function changePwScreen(forced) {
 }
 function shell() {
   const admin = ME.role === "super_admin";
-  const tabs = [["reports", "Reports"], ["map", "Map"], ["forecast", "Weekly forecast"], ["acc", "Accountability"], ["stats", "Statistics"], ...(admin ? [["inst", "Institutions"], ["rules", "Routing"], ["types", "Incident types"], ["sms", "SMS"], ["settings", "Settings"]] : []), ["me", "My account"]];
+  const tabs = [["reports", "Reports"], ["map", "Map"], ["forecast", "Weekly forecast"], ["acc", "Accountability"], ["stats", "Statistics"], ...(admin ? [["inst", "Institutions"], ["users", "Users"], ["rules", "Routing"], ["types", "Incident types"], ["sms", "SMS"], ["settings", "Settings"]] : []), ["me", "My account"]];
   if (!tabs.some(([k]) => k === TAB)) TAB = "reports";
   const main = h("main");
   $app.append(h("header", {}, h("h1", {}, "CIVIS"), h("span", { class: "mut" }, (ME.institution ? ME.institution.name : "") + " - " + ME.username), h("span", { class: "sp" }), h("span", { class: "mut" }, "Open reports: " + ME.counts.open), h("button", { class: "b sec", onclick: async () => { try { await api("logout"); } catch {} signOutLocal(); } }, "Sign out")),
     h("nav", {}, tabs.map(([k, l]) => h("button", { class: TAB === k ? "on" : "", onclick: () => { TAB = k; render(); } }, l))), main);
-  ({ reports: reportsTab, map: mapTab, forecast: forecastTab, acc: accTab, stats: statsTab, inst: instTab, rules: rulesTab, types: typesTab, sms: smsTab, settings: settingsTab, me: meTab })[TAB](main);
+  ({ reports: reportsTab, map: mapTab, forecast: forecastTab, acc: accTab, stats: statsTab, inst: instTab, users: usersTab, rules: rulesTab, types: typesTab, sms: smsTab, settings: settingsTab, me: meTab })[TAB](main);
 }
 async function guard(box, fn) { try { await fn(); } catch (e) { if (e.mustChange) { render(); return; } flash(box, e.message); } }
 
@@ -172,6 +172,59 @@ function editInst(i, all, done) {
   document.body.append(modal);
 }
 function addUser(i, done) { const u = prompt("Username for " + i.name); if (!u) return; const p = prompt("Temporary password (10+ characters)"); if (!p) return; api("newUser", { institution_id: i.id, username: u, password: p }).then(done).catch((e) => alert(e.message)); }
+
+// ---------- Users page: add, edit, set temporary password, switch off, remove
+const ROLE_NAME = { super_admin: "Administrator", officer: "Institution officer" };
+function genPw() { const A = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789", b = crypto.getRandomValues(new Uint8Array(12)); return Array.from(b, (x) => A[x % A.length]).join(""); }
+function usersTab(main) {
+  const box = h("div"), list = h("div"), q = h("input", { placeholder: "Search username or institution" }), rf = h("select", {}, h("option", { value: "" }, "All roles"), h("option", { value: "super_admin" }, "Administrators"), h("option", { value: "officer" }, "Institution officers"));
+  let data = { users: [], changes: [] }, insts = [];
+  function draw() {
+    const t = q.value.trim().toLowerCase(), rows = data.users.filter((u) => (!rf.value || u.role === rf.value) && (!t || (u.username + " " + (u.institution || "")).toLowerCase().includes(t)));
+    list.replaceChildren(
+      h("div", { class: "card scroll" }, rows.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Username", "Role", "Institution", "Status", "Last sign-in", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, rows.map((u) => h("tr", {}, h("td", {}, u.username + (u.username === ME.username ? " (you)" : "")), h("td", {}, ROLE_NAME[u.role] || u.role), h("td", {}, u.institution || "-"),
+          h("td", {}, u.disabled ? "Switched off" : u.must_change ? "Must choose a new password" : "Active"), h("td", {}, u.last_login ? fmt(u.last_login) : "never"),
+          h("td", {}, h("button", { class: "b sec", onclick: () => userModal(u, insts, load) }, "Edit")))))) : h("p", { class: "mut" }, "No user matches.")),
+      h("div", { class: "card scroll" }, h("h3", {}, "Recent changes"), data.changes.length ? h("table", {}, h("thead", {}, h("tr", {}, ["When", "By", "What", "User", "Details"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, data.changes.map((c) => h("tr", {}, h("td", {}, fmt(c.at)), h("td", {}, c.actor), h("td", {}, c.action.replaceAll("_", " ")), h("td", {}, c.target || "-"), h("td", {}, c.detail || ""))))) : h("p", { class: "mut" }, "No changes recorded yet.")));
+  }
+  async function load() { guard(box, async () => { const [d, i] = await Promise.all([api("users"), api("adminInstitutions")]); data = d; insts = i; box.replaceChildren(); draw(); }); }
+  q.addEventListener("input", () => draw()); rf.addEventListener("change", () => draw());
+  main.append(h("div", { class: "card" }, h("div", { class: "row" }, h("h3", { style: "margin:0;flex:1" }, "Users"), h("button", { class: "b", onclick: () => userModal(null, insts, load) }, "New user")),
+    h("p", { class: "mut" }, "An administrator manages everything. An institution officer sees only the reports of their institution. Institutions themselves are added in the Institutions tab."), h("div", { class: "row" }, q, rf)), box, list);
+  load();
+}
+function userModal(u, insts, done) {
+  const isNew = !u, cur = u || { username: "", role: "officer", institution_id: "", disabled: false }, box = h("div"), pbox = h("div");
+  const un = h("input", { value: cur.username, placeholder: "e.g. wasac.kigali", autocomplete: "off" });
+  const ro = h("select", {}, h("option", { value: "officer" }, "Institution officer - sees only their institution"), h("option", { value: "super_admin" }, "Administrator - sees and manages everything")); ro.value = cur.role;
+  const ins = h("select", {}, h("option", { value: "" }, "Choose institution..."), insts.filter((i) => i.active && i.name !== "CIVIS Administrator").map((i) => h("option", { value: i.id }, i.name + " [" + i.code + "]")));
+  if (cur.role === "officer" && cur.institution_id) ins.value = cur.institution_id;
+  const insField = field("Institution", ins), sync = () => { insField.style.display = ro.value === "officer" ? "" : "none"; }; ro.addEventListener("change", sync); sync();
+  const pw = h("input", { placeholder: "Temporary password (10+ characters)", autocomplete: "off" }), gen = h("button", { class: "b sec", onclick: () => { pw.value = genPw(); } }, "Generate");
+  const pwRow = h("div", { class: "row" }, pw, gen);
+  const modal = h("div", { class: "modal" }), close = () => { modal.remove(); done(); };
+  const body = () => ({ id: u && u.id, username: un.value, role: ro.value, institution_id: ins.value ? Number(ins.value) : undefined });
+  const save = h("button", { class: "b", onclick: () => guard(box, async () => {
+    if (isNew) { const pass = pw.value; await api("addUser", { ...body(), password: pass });
+      modal.replaceChildren(h("div", { class: "card" }, h("h3", {}, "User created"), h("p", {}, "Give these to the user. The password is not shown again, and they must choose a new one at first sign-in."),
+        h("p", {}, h("b", {}, "Username: "), un.value.trim().toLowerCase()), h("p", {}, h("b", {}, "Temporary password: "), pass), h("button", { class: "b", onclick: close }, "Done"))); done(); }
+    else { await api("editUser", body()); close(); } }) }, isNew ? "Create user" : "Save changes");
+  const extra = [];
+  if (!isNew) {
+    const rm = h("div", { class: "row" }), askRemove = () => { rm.replaceChildren(h("span", {}, "Remove this user for good?"),
+      h("button", { class: "b", style: "background:#c0392b", onclick: () => guard(box, async () => { await api("removeUser", { id: u.id }); close(); }) }, "Yes, remove"), h("button", { class: "b sec", onclick: showRemove }, "No")); },
+      showRemove = () => rm.replaceChildren(h("button", { class: "b sec", onclick: askRemove }, "Remove user"));
+    showRemove();
+    extra.push(h("h4", {}, "Temporary password"), h("p", { class: "mut" }, "Sets a new password and signs the user out. They must choose their own at the next sign-in."), pwRow,
+      h("button", { class: "b sec", onclick: () => guard(pbox, async () => { const pass = pw.value; await api("resetPassword", { id: u.id, password: pass }); flash(pbox, "Password set: " + pass + "  - give it to the user now; it is not shown again.", true); pw.value = ""; }) }, "Set temporary password"), pbox,
+      h("h4", {}, "Access"), h("div", { class: "row" }, h("button", { class: "b sec", onclick: () => guard(box, async () => { await api("setUserDisabled", { id: u.id, disabled: !u.disabled }); close(); }) }, u.disabled ? "Switch on" : "Switch off"), rm));
+  }
+  modal.append(h("div", { class: "card" }, h("h3", {}, isNew ? "New user" : "Edit " + u.username), field("Username", un), field("Role", ro), insField,
+    isNew ? h("div", {}, h("h4", {}, "Temporary password"), pwRow) : null, box, h("div", { class: "row" }, save, h("button", { class: "b sec", onclick: () => modal.remove() }, "Cancel")), ...extra));
+  document.body.append(modal);
+}
 
 // ---------- routing rules, types, sms, settings
 function rulesTab(main) {
