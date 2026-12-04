@@ -44,6 +44,22 @@ async function api(op, body) {
   return j.data;
 }
 function signOutLocal() { TOKEN = ""; ME = null; TAB = "reports"; try { sessionStorage.removeItem("civis_t"); } catch {} clearInterval(TIMER); render(); }
+/** In-page dialog (replaces the browser pop-ups). fields: [{ name, label, type, value, placeholder }]. Resolves with the typed values, or null if cancelled.
+ *  onOk(values) may do the saving: if it throws, the message is shown inside the dialog and the dialog stays open. */
+function ask(title, text, fields, okLabel, onOk) {
+  return new Promise((resolve) => {
+    const box = h("div"), inputs = {}, list = (fields || []).map((f) => { const i = h("input", { type: f.type || "text", placeholder: f.placeholder || "", value: f.value || "", autocomplete: "off", style: "display:block;width:100%;margin-top:4px;box-sizing:border-box" }); inputs[f.name] = i; return h("label", { style: "display:block;margin:10px 0 0;font-size:13px;color:var(--mut,#5b6573)" }, f.label, i); });
+    const done = (v) => { document.removeEventListener("keydown", onKey, true); ov.remove(); resolve(v); };
+    const ok = h("button", { class: "b", onclick: async () => {
+      const v = {}; for (const f of fields || []) { v[f.name] = inputs[f.name].value.trim(); if (!v[f.name]) { flash(box, f.label + " is required."); inputs[f.name].focus(); return; } }
+      ok.disabled = true; try { if (onOk) await onOk(v); done(v); } catch (e) { ok.disabled = false; flash(box, e.message); }
+    } }, okLabel || "OK");
+    const no = h("button", { class: "b sec", onclick: () => done(null) }, "Cancel");
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(null); } else if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); ok.click(); } };
+    const ov = h("div", { class: "modal", style: "z-index:20;align-items:center", role: "dialog", "aria-modal": "true" }, h("div", { class: "card", style: "max-width:420px" }, h("h2", { style: "margin:0 0 6px" }, title), text ? h("p", { class: "mut", style: "margin:6px 0" }, text) : null, list, box, h("div", { class: "row", style: "justify-content:flex-end;gap:8px;margin-top:14px" }, no, ok)));
+    document.addEventListener("keydown", onKey, true); document.body.append(ov); const first = list.length ? Object.values(inputs)[0] : ok; first.focus();
+  });
+}
 function flash(box, text, ok) { box.replaceChildren(h("div", { class: "msg " + (ok ? "ok" : "err") }, text)); }
 const field = (label, input) => h("label", {}, label, input);
 
@@ -63,7 +79,7 @@ function setupScreen() {
 }
 function changePwScreen(forced) {
   const box = h("div"), o = h("input", { type: "password", placeholder: "Current password" }), n = h("input", { type: "password", placeholder: "New password (10+ characters)" });
-  const go = async () => { try { await api("password", { old_password: o.value, new_password: n.value }); signOutLocal(); alert("Password changed. Please sign in with the new password."); } catch (e) { flash(box, e.message); } };
+  const go = async () => { try { await api("password", { old_password: o.value, new_password: n.value }); TOKEN = ""; ME = null; TAB = "reports"; try { sessionStorage.removeItem("civis_t"); } catch {} clearInterval(TIMER); $app.replaceChildren(h("div", { class: "login card", style: "text-align:center" }, h("div", { style: "font-size:44px;line-height:1;color:#1d5a24" }, "\u2713"), h("h1", {}, "Password updated"), h("p", { class: "mut" }, "Your password has been changed successfully. For your security, you have been signed out."), h("button", { class: "b", style: "width:100%", onclick: () => signOutLocal() }, "Continue to sign in"))); } catch (e) { flash(box, e.message); } };
   $app.replaceChildren(h("div", { class: "login card" }, h("h1", {}, forced ? "Choose your own password" : "Change password"), forced && h("p", { class: "mut" }, "Your password was set by the administrator. Choose a new one to continue."), o, n, h("button", { class: "b", style: "width:100%", onclick: go }, "Change"), box, h("p", {}, h("a", { href: "#", onclick: (e) => { e.preventDefault(); forced ? signOutLocal() : render(); } }, forced ? "Sign out" : "Cancel"))));
 }
 function shell() {
@@ -99,7 +115,7 @@ async function openReport(r, reload) {
     const note = h("input", { placeholder: "Note (optional)", style: "flex:1" }), st = h("select", {}, [["IN_PROGRESS", "In progress (acknowledge)"], ["RESOLVED", "Resolved"]].map(([v, l]) => h("option", { value: v }, l)));
     const setBtn = h("button", { class: "b", onclick: () => guard(box, async () => { await api("setStatus", { id: r.id, status: st.value, note: note.value }); flash(box, "Status updated. The citizen is informed by SMS.", true); setTimeout(close, 700); }) }, "Update status");
     const insts = await api("institutions"), who = h("select", {}, insts.map((i) => h("option", { value: i.id }, i.name))), why = h("input", { placeholder: "Reason (required)", style: "flex:1" });
-    const rr = h("button", { class: "b sec", onclick: () => guard(box, async () => { if (!confirm("Hand this report to " + who.selectedOptions[0].text + "?")) return; await api("reroute", { id: r.id, institution_id: Number(who.value), reason: why.value }); flash(box, "Report re-routed.", true); setTimeout(close, 700); }) }, "Re-route");
+    const rr = h("button", { class: "b sec", onclick: () => guard(box, async () => { if (!(await ask("Re-route report", "Hand this report to " + who.selectedOptions[0].text + "?", [], "Hand over"))) return; await api("reroute", { id: r.id, institution_id: Number(who.value), reason: why.value }); flash(box, "Report re-routed.", true); setTimeout(close, 700); }) }, "Re-route");
     body.replaceChildren(h("div", { class: "row" }, h("h2", { style: "margin:0;flex:1" }, d.ref + " - " + d.type), h("button", { class: "b sec", onclick: close }, "Close")),
       h("p", {}, h("span", { class: "tag " + r.urgency_level }, r.urgency_level + " " + r.urgency_score), " ", h("span", { class: "st" }, d.status.replace("_", " "))),
       h("p", {}, `Severity: ${d.severity} - Injuries: ${d.injuries} - ${r.district} / ${r.sector}` + (d.cell ? " / " + d.cell : "") + (d.landmark ? " - near " + d.landmark : "")),
@@ -158,8 +174,8 @@ function instTab(main) {
       h("div", { class: "mut" }, `Phone: ${i.phone || "not set"} - Email: ${i.email || "not set"} - Last sign-in: ${i.never_signed_in ? "never" : fmt(i.last_login)}`),
       h("div", { class: "row" }, h("button", { class: "b sec", onclick: () => editInst(i, rows, load) }, "Edit"), h("button", { class: "b sec", onclick: () => addUser(i, load) }, "Add login")),
       i.users.map((u) => h("div", { class: "row" }, h("span", {}, "Login: " + u.username + (u.disabled ? " (off)" : "") + (u.must_change ? " (must change password)" : "")),
-        h("button", { class: "b sec", onclick: () => guard(box, async () => { const v = prompt("New username", u.username); if (v) { await api("renameUser", { id: u.id, username: v }); load(); } }) }, "Rename"),
-        h("button", { class: "b sec", onclick: () => guard(box, async () => { const v = prompt("New temporary password (10+ characters). They are signed out and must change it."); if (v) { await api("resetPassword", { id: u.id, password: v }); flash(box, "Password reset.", true); } }) }, "Reset password"),
+        h("button", { class: "b sec", onclick: () => guard(box, async () => { const v = await ask("Rename login", "Current username: " + u.username, [{ name: "u", label: "New username", value: u.username }], "Save", (x) => api("renameUser", { id: u.id, username: x.u })); if (v) load(); }) }, "Rename"),
+        h("button", { class: "b sec", onclick: () => guard(box, async () => { const v = await ask("Reset password", "Choose a temporary password (10+ characters) for " + u.username + ". They will be signed out and must choose their own password at the next sign-in.", [{ name: "p", label: "Temporary password" }], "Reset password", (x) => api("resetPassword", { id: u.id, password: x.p })); if (v) flash(box, "Password reset.", true); }) }, "Reset password"),
         h("button", { class: "b sec", onclick: () => guard(box, async () => { await api("setUserDisabled", { id: u.id, disabled: !u.disabled }); load(); }) }, u.disabled ? "Switch on" : "Switch off"))))));
   }); }
   main.append(h("div", { class: "card" }, h("h3", {}, "New institution"), h("div", { class: "row" }, nm, ty, par), h("div", { class: "row" }, ph, em, un, pw, add)), box, list); load();
@@ -171,7 +187,7 @@ function editInst(i, all, done) {
     h("div", { class: "row" }, h("button", { class: "b", onclick: () => guard(box, async () => { await api("editInstitution", { id: i.id, name: nm.value, type: i.type, phone: ph.value, email: em.value, parent_id: par.value ? Number(par.value) : null, code: cd.value, active: ac.checked }); modal.remove(); done(); }) }, "Save"), h("button", { class: "b sec", onclick: () => modal.remove() }, "Cancel"))));
   document.body.append(modal);
 }
-function addUser(i, done) { const u = prompt("Username for " + i.name); if (!u) return; const p = prompt("Temporary password (10+ characters)"); if (!p) return; api("newUser", { institution_id: i.id, username: u, password: p }).then(done).catch((e) => alert(e.message)); }
+function addUser(i, done) { ask("Add login", "New login for " + i.name + ". They must choose their own password at the first sign-in.", [{ name: "u", label: "Username" }, { name: "p", label: "Temporary password (10+ characters)" }], "Add login", (x) => api("newUser", { institution_id: i.id, username: x.u, password: x.p })).then((v) => { if (v) done(); }); }
 
 // ---------- Users page: add, edit, set temporary password, switch off, remove
 const ROLE_NAME = { super_admin: "Administrator", officer: "Institution officer" };
@@ -233,7 +249,7 @@ function rulesTab(main) {
     const ty = h("select", {}, types.map((t) => h("option", { value: t.code }, t.label_en))), di = h("select", {}, h("option", { value: "" }, "All districts"), ds.map((d) => h("option", { value: d.id }, d.name))), ins = h("select", {}, insts.map((i) => h("option", { value: i.id }, i.name))), ro = h("select", {}, h("option", { value: "primary" }, "Main (handles it)"), h("option", { value: "secondary" }, "Copy (informed)")), mv = h("input", { type: "checkbox" });
     main.prepend(h("div", { class: "card" }, h("h3", {}, "Add a rule"), h("p", { class: "mut" }, "A district rule beats an \"All districts\" rule. A new main institution takes over; the old one stays as a copy."), h("div", { class: "row" }, ty, di, ins, ro, h("label", {}, mv, " Also hand over open reports")), h("button", { class: "b", onclick: () => guard(box, async () => { const r = await api("addRule", { type_code: ty.value, district_id: di.value ? Number(di.value) : undefined, institution_id: Number(ins.value), role: ro.value, move_open: mv.checked }); flash(box, "Rule added" + (r.moved ? ", " + r.moved + " open report(s) handed over" : "") + ".", true); load(); }) }, "Add")));
   })().catch((e) => flash(box, e.message));
-  async function load() { guard(box, async () => { const rows = await api("rules"); list.replaceChildren(h("div", { class: "card scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Incident", "Where", "Role", "Institution", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows.map((r) => h("tr", {}, h("td", {}, r.type), h("td", {}, r.district), h("td", {}, r.role), h("td", {}, r.institution), h("td", {}, h("button", { class: "b sec", onclick: () => guard(box, async () => { if (confirm("Delete this rule?")) { await api("deleteRule", { id: r.id }); load(); } }) }, "Delete")))))))); }); }
+  async function load() { guard(box, async () => { const rows = await api("rules"); list.replaceChildren(h("div", { class: "card scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Incident", "Where", "Role", "Institution", ""].map((x) => h("th", {}, x)))), h("tbody", {}, rows.map((r) => h("tr", {}, h("td", {}, r.type), h("td", {}, r.district), h("td", {}, r.role), h("td", {}, r.institution), h("td", {}, h("button", { class: "b sec", onclick: () => guard(box, async () => { if (await ask("Delete rule", "Delete the rule for " + r.type + " (" + r.district + ", " + r.role + ") routed to " + r.institution + "? This cannot be undone.", [], "Delete")) { await api("deleteRule", { id: r.id }); load(); } }) }, "Delete")))))))); }); }
   main.append(box, list); load();
 }
 function typesTab(main) {
@@ -290,3 +306,4 @@ function accTab(main) {
 
 render();
 </script></body></html>
+
