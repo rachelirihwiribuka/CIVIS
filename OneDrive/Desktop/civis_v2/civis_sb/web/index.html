@@ -63,7 +63,7 @@ function setupScreen() {
 }
 function changePwScreen(forced) {
   const box = h("div"), o = h("input", { type: "password", placeholder: "Current password" }), n = h("input", { type: "password", placeholder: "New password (10+ characters)" });
-  const go = async () => { try { await api("password", { old_password: o.value, new_password: n.value }); signOutLocal(); alert("Password changed. Please sign in with the new password."); } catch (e) { flash(box, e.message); } };
+  const go = async () => { try { await api("password", { old_password: o.value, new_password: n.value }); TOKEN = ""; ME = null; TAB = "reports"; try { sessionStorage.removeItem("civis_t"); } catch {} clearInterval(TIMER); $app.replaceChildren(h("div", { class: "login card", style: "text-align:center" }, h("div", { style: "font-size:44px;line-height:1;color:#1d5a24" }, "\u2713"), h("h1", {}, "Password updated"), h("p", { class: "mut" }, "Your password has been changed successfully. For your security, you have been signed out."), h("button", { class: "b", style: "width:100%", onclick: () => signOutLocal() }, "Continue to sign in"))); } catch (e) { flash(box, e.message); } };
   $app.replaceChildren(h("div", { class: "login card" }, h("h1", {}, forced ? "Choose your own password" : "Change password"), forced && h("p", { class: "mut" }, "Your password was set by the administrator. Choose a new one to continue."), o, n, h("button", { class: "b", style: "width:100%", onclick: go }, "Change"), box, h("p", {}, h("a", { href: "#", onclick: (e) => { e.preventDefault(); forced ? signOutLocal() : render(); } }, forced ? "Sign out" : "Cancel"))));
 }
 function shell() {
